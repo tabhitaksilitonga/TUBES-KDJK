@@ -9,7 +9,7 @@ Endpoint antar-peer (sesuai slide):
   POST /message  -> terima pesan {id, dari, isi, waktu, ...}
 
 Alur pesan:
-  1. Tambah peer (IP:port teman)  -> node kirim POST /hello
+  1. Tambah peer (IP:port teman) -> node kirim POST /hello
   2. Ketik pesan                  -> node kirim HTTP POST /message ke peer
   3. Peer menerima di /message, simpan, tampilkan di UI
   4. Pesan grup diteruskan lagi ke peer lain (flooding)
@@ -588,7 +588,8 @@ def download(mid):
     m = node.store.get_message(mid) if ID_RE.match(mid) else None
     if not m or m["kind"] != "file" or not m["filepath"] or not os.path.isfile(m["filepath"]):
         return jsonify(status="error", message="File tidak ditemukan."), 404
-    return send_file(m["filepath"], as_attachment=True, download_name=m["filename"])
+    force_download = request.args.get("download") == "1"
+    return send_file(m["filepath"], as_attachment=force_download, download_name=m["filename"])
 
 
 @app.errorhandler(413)

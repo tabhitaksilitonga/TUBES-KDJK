@@ -9,6 +9,7 @@ try { seen = JSON.parse(localStorage.getItem('peerlink_seen') || '{}'); } catch 
 
 const $ = (id) => document.getElementById(id);
 const saveSeen = () => { try { localStorage.setItem('peerlink_seen', JSON.stringify(seen)); } catch (e) {} };
+const isImageFile = (name) => /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(name || '');
 
 let noticeTimer;
 const notice = (text, type = '') => {
@@ -105,9 +106,27 @@ function renderMessages() {
   state.messages.forEach(m => {
     const row = h('div', `bubble-row ${m.mine ? 'mine' : 'theirs'}`);
     const bubble = h('div', 'bubble');
-    if (m.kind === 'file') {
+    if (m.kind === 'file' && isImageFile(m.filename)) {
+      bubble.classList.add('has-image');
+      const wrap = h('div', 'image-card');
+      const img = h('img', 'chat-image');
+      img.src = `/api/files/${encodeURIComponent(m.id)}`;
+      img.alt = m.filename || 'gambar';
+      img.loading = 'lazy';
+      img.addEventListener('click', () => window.open(img.src, '_blank'));
+      if (stick) img.addEventListener('load', () => { area.scrollTop = area.scrollHeight; });
+
+      const caption = h('div', 'image-caption');
+      caption.appendChild(h('span', '', `${m.filename || 'gambar'} (${formatSize(m.filesize)})`));
+      const dl = h('a', 'image-download', 'Unduh');
+      dl.href = `/api/files/${encodeURIComponent(m.id)}?download=1`;
+      caption.appendChild(dl);
+
+      wrap.append(img, caption);
+      bubble.appendChild(wrap);
+    } else if (m.kind === 'file') {
       const link = h('a', 'file-card');
-      link.href = `/api/files/${encodeURIComponent(m.id)}`;
+      link.href = `/api/files/${encodeURIComponent(m.id)}?download=1`;
       link.appendChild(h('span', 'file-icon', '📄'));
       const info = h('span', 'file-info');
       info.append(h('b', '', m.filename || 'file'), h('small', '', `${formatSize(m.filesize)} · klik untuk simpan`));
