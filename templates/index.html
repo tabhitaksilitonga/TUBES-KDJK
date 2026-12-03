@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PeerLink — P2P Messenger</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <main class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">✦ PeerLink</div><div class="tagline">your little chat space ♡</div>
+      <section class="profile-card">
+        <div class="eyebrow">MY PROFILE</div>
+        <div class="profile-row"><div class="profile-name" id="profile-name">♡ {{ username }}</div><button type="button" id="rename-button" class="icon-button" title="Ganti nama">✎</button></div>
+        <div class="server-state"><span class="dot"></span> HTTP server · port {{ port }}</div>
+        <button type="button" id="my-address" class="my-address" title="Klik untuk menyalin"><small>Alamat kamu (kasih ke teman)</small><span id="my-address-text">-</span></button>
+      </section>
+      <section class="peer-section">
+        <div class="section-heading">MY PEERS</div>
+        <form id="connect-form" class="connect-form">
+          <input id="peer-url" placeholder="IP:port teman, mis. 192.168.1.5:3000" required autocomplete="off">
+          <button type="submit" id="add-button" class="add-button">＋ Add New Peer</button>
+        </form>
+        <div id="peer-list" class="peer-list"><p class="empty">No peers added yet</p></div>
+      </section>
+      <div class="sidebar-foot" id="node-status">made for friends, powered peer-to-peer ♡</div>
+    </aside>
+    <section class="chat-panel">
+      <header class="chat-header"><div><h1 id="chat-title">Grup ♡</h1><p id="chat-subtitle">Pesan dikirim ke semua peer</p></div><div class="header-star">✧</div></header>
+      <div id="messages" class="messages"><div class="welcome"><div class="welcome-icon">♡</div><h2>A little space to connect</h2><p>Add a peer using their IP address and port, then start a conversation.</p></div></div>
+      <form id="message-form" class="composer">
+        <input type="file" id="file-input" hidden>
+        <button type="button" id="attach-button" class="attach-button" title="Kirim file (maks 8 MB)">📎</button>
+        <input id="message-input" placeholder="Type a message..." autocomplete="off" maxlength="2000">
+        <button id="send-button" type="submit">➤</button>
+      </form>
+      <div id="notice" class="notice" role="status"></div>
+    </section>
+  </main>
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
+</body></html>
