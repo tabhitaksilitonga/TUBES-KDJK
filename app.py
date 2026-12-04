@@ -9,12 +9,12 @@ Endpoint antar-peer (sesuai slide):
   POST /message  -> terima pesan {id, dari, isi, waktu, ...}
 
 Alur pesan:
-  1. Tambah peer (IP:port teman) -> node kirim POST /hello
-  2. Ketik pesan                  -> node kirim HTTP POST /message ke peer
-  3. Peer menerima di /message, simpan, tampilkan di UI
-  4. Pesan grup diteruskan lagi ke peer lain (flooding)
-  5. Setiap pesan punya ID unik, jadi tidak diterima dua kali
-  6. Peer yang belum saling kenal otomatis dikenalkan (mesh), jadi kalau satu
+1. Tambah peer (IP:port teman) -> node kirim POST /hello
+2. Ketik pesan                  -> node kirim HTTP POST /message ke peer
+3. Peer menerima di /message, simpan, tampilkan di UI
+4. Pesan grup diteruskan lagi ke peer lain (flooding)
+5. Setiap pesan punya ID unik, jadi tidak diterima dua kali
+6. Peer yang belum saling kenal otomatis dikenalkan (mesh), jadi kalau satu
      node mati, node lain tetap bisa chat.
 
 Jalankan:  python app.py            (port 3000)
@@ -23,6 +23,7 @@ atau lewat environment variable PEERLINK_PORT dan PEERLINK_NAME.
 """
 import base64
 import binascii
+import json
 import os
 import re
 import socket
@@ -221,6 +222,7 @@ class Node:
         self.lock = threading.RLock()
         self.peers = {}          # id -> {id, name, address, online}
         self.connecting = set()  # alamat yang sedang dihubungi
+        self.signals = []        # antrean sinyal WebRTC sementara di memori
         for p in self.store.load_peers():
             self.peers[p["id"]] = {**p, "online": False}
 
@@ -390,6 +392,25 @@ class Node:
         delivered = self.fanout(packet, targets)
         return {"delivered": delivered, "total": len(targets)}
 
+    def send_signal(self, ke, payload):
+        with self.lock:
+            peer = dict(self.peers[ke]) if ke in self.peers else None
+        if peer is None:
+            raise ValueError("Peer tidak ditemukan.")
+        packet = {
+            "id": uuid.uuid4().hex, "dari": self.name, "dari_id": self.id,
+            "isi": json.dumps(payload), "waktu": now_iso(), "ke": ke,
+            "via": self.id, "port": SERVER_PORT, "kind": "signal",
+        }
+        if not self.deliver(peer, packet):
+            raise ValueError(f"{peer['name']} sedang offline.")
+
+    def pop_signals(self):
+        with self.lock:
+            items = list(self.signals)
+            self.signals.clear()
+        return items
+
     # ---- /message: terima + teruskan
     def handle_message(self, d, remote_ip):
         mid = str(d.get("id") or "")
@@ -397,10 +418,11 @@ class Node:
         if not ID_RE.match(mid) or not d.get("dari") or not d.get("waktu") \
                 or not isinstance(isi, str):
             raise ValueError("Format pesan harus berisi id, dari, isi, dan waktu.")
-        kind = "file" if d.get("kind") == "file" else "text"
+        kind = d.get("kind") if d.get("kind") in ("file", "signal") else "text"
         if kind == "text" and (not isi.strip() or len(isi) > MAX_TEXT):
             raise ValueError("Isi pesan kosong atau terlalu panjang.")
-        isi = isi[:MAX_TEXT]
+        if kind != "signal":
+            isi = isi[:MAX_TEXT]
         dari = clean_name(d.get("dari"))
         dari_id = d.get("dari_id")
         if not isinstance(dari_id, str) or not ID_RE.match(dari_id):
@@ -413,6 +435,17 @@ class Node:
             return {"status": "success", "duplicate": True, "message": "Pesan duplikat diabaikan."}
         if ke not in ("group", self.id):
             return {"status": "success", "ignored": True, "message": "Bukan untuk node ini."}
+
+        if kind == "signal":
+            if ke == self.id:
+                try:
+                    sig_data = json.loads(isi)
+                except ValueError:
+                    raise ValueError("Payload sinyal tidak valid.")
+                with self.lock:
+                    self.signals.append({"dari_id": dari_id, "dari": dari, "signal": sig_data})
+                    self.signals = self.signals[-50:]
+            return {"status": "success", "message": "Sinyal diterima."}
 
         record = {"id": mid, "dari": dari, "dari_id": dari_id, "isi": isi,
                   "waktu": str(d["waktu"])[:40], "kind": kind}
@@ -460,7 +493,7 @@ class Node:
                  for p in self.snapshot_peers()]
         return {"username": self.name, "id": self.id, "address": f"{MY_IP}:{SERVER_PORT}",
                 "port": SERVER_PORT, "peers": peers, "convo": convo,
-                "messages": msgs, "counts": self.store.counts()}
+                "messages": msgs, "counts": self.store.counts(), "signals": self.pop_signals()}
 
     def rename(self, name):
         self.name = clean_name(name, self.name)
@@ -578,6 +611,21 @@ def send_file_route():
 @local_only
 def rename():
     return jsonify(status="success", name=node.rename(body().get("name")))
+
+
+@app.post("/api/signal")
+@local_only
+def send_signal_route():
+    data = body()
+    ke = str(data.get("ke", ""))
+    signal = data.get("signal")
+    if not ID_RE.match(ke) or not isinstance(signal, dict):
+        return jsonify(status="error", message="Target atau sinyal tidak valid."), 400
+    try:
+        node.send_signal(ke, signal)
+        return jsonify(status="success")
+    except ValueError as exc:
+        return jsonify(status="error", message=str(exc)), 400
 
 
 @app.get("/api/files/<mid>")

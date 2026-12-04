@@ -10,6 +10,7 @@ try { seen = JSON.parse(localStorage.getItem('peerlink_seen') || '{}'); } catch 
 const $ = (id) => document.getElementById(id);
 const saveSeen = () => { try { localStorage.setItem('peerlink_seen', JSON.stringify(seen)); } catch (e) {} };
 const isImageFile = (name) => /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(name || '');
+const isVoiceNote = (name) => /^vn_.*\.(webm|ogg|mp3|wav|m4a)$/i.test(name || '');
 
 let noticeTimer;
 const notice = (text, type = '') => {
@@ -72,16 +73,19 @@ function renderPeers() {
 }
 
 function renderHeader() {
+  const callBtn = $('video-call-button');
   if (convo === 'group') {
     const online = state.peers.filter(p => p.online).length;
     $('chat-title').textContent = 'Grup ♡';
     $('chat-subtitle').textContent = `Pesan dikirim ke semua peer dan diteruskan · ${online} online`;
+    callBtn.classList.add('hidden');
     return;
   }
   const peer = state.peers.find(p => p.id === convo);
   if (!peer) { convo = 'group'; lastSig = ''; return renderHeader(); }
   $('chat-title').textContent = `${peer.name} ♡`;
   $('chat-subtitle').textContent = `${peer.online ? '● Connected' : '○ Offline'} · ${peer.address}`;
+  callBtn.classList.toggle('hidden', !peer.online);
 }
 
 // --------------------------------------------------------------- messages
@@ -89,7 +93,7 @@ function renderMessages() {
   if (state.convo !== convo) return;
   const last = state.messages[state.messages.length - 1];
   const sig = `${convo}|${state.messages.length}|${last ? last.id : ''}`;
-  if (sig === lastSig) return;                 // tidak ada perubahan -> jangan reset scroll
+  if (sig === lastSig) return;
   const area = $('messages');
   const stick = lastSig.split('|')[0] !== convo ||
     area.scrollHeight - area.scrollTop - area.clientHeight < 80;
@@ -128,6 +132,12 @@ function renderMessages() {
 
       wrap.append(img, dl);
       bubble.appendChild(wrap);
+    } else if (m.kind === 'file' && isVoiceNote(m.filename)) {
+      const audio = h('audio', 'vn-player');
+      audio.controls = true;
+      audio.preload = 'metadata';
+      audio.src = `/api/files/${encodeURIComponent(m.id)}`;
+      bubble.appendChild(audio);
     } else if (m.kind === 'file') {
       const link = h('a', 'file-card');
       link.href = `/api/files/${encodeURIComponent(m.id)}?download=1`;
@@ -150,6 +160,9 @@ function render() {
   if (!state) return;
   if (state.convo === convo) { seen[convo] = state.counts[convo] || 0; saveSeen(); }
   renderHeader(); renderPeers(); renderMessages();
+  if (Array.isArray(state.signals)) {
+    state.signals.forEach(handleIncomingSignal);
+  }
 }
 
 async function refreshState() {
@@ -232,6 +245,191 @@ $('my-address').addEventListener('click', async () => {
   try { await navigator.clipboard.writeText(state.address); notice('Alamat disalin ♡', 'success'); }
   catch (e) { notice(`Salin manual: ${state.address}`); }
 });
+
+// -------------------------------------------------------------- Voice Note
+let mediaRecorder = null;
+let vnChunks = [];
+let vnStream = null;
+
+$('vn-button').addEventListener('click', async () => {
+  if (mediaRecorder && mediaRecorder.state === 'recording') {
+    mediaRecorder.stop();
+    return;
+  }
+  try {
+    vnStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    vnChunks = [];
+    mediaRecorder = new MediaRecorder(vnStream);
+    mediaRecorder.ondataavailable = (e) => { if (e.data.size > 0) vnChunks.push(e.data); };
+    mediaRecorder.onstop = async () => {
+      vnStream.getTracks().forEach(t => t.stop());
+      $('vn-button').classList.remove('recording');
+      $('vn-button').textContent = '🎤';
+      const blob = new Blob(vnChunks, { type: 'audio/webm' });
+      if (blob.size < 500) return;
+      if (blob.size > 8 * 1024 * 1024) return notice('Voice note terlalu panjang (maks 8 MB).', 'error');
+      const form = new FormData();
+      form.append('file', blob, `vn_${Date.now()}.webm`);
+      form.append('ke', convo);
+      notice('Mengirim voice note...');
+      try {
+        const result = await api('/api/send-file', { method: 'POST', body: form });
+        notice('Voice note terkirim ♡', 'success');
+        reportDelivery(result);
+      } catch (e) { notice(e.message, 'error'); }
+      loading = false; refreshState();
+    };
+    mediaRecorder.start();
+    $('vn-button').classList.add('recording');
+    $('vn-button').textContent = '⏹';
+    notice('Merekam suara... klik tombol ⏹ untuk kirim.');
+  } catch (e) {
+    notice('Gagal mengakses mikrofon. Izinkan akses mic di browser.', 'error');
+  }
+});
+
+// --------------------------------------------------------- WebRTC Video Call
+let pc = null;
+let localStream = null;
+let callPeerId = null;
+let pendingOffer = null;
+let pendingIce = [];
+
+const sendSig = (ke, signal) => post('/api/signal', { ke, signal }).catch(() => {});
+
+function createPeerConnection(targetId) {
+  const conn = new RTCPeerConnection({ iceServers: [] }); // LAN/Hotspot langsung tanpa STUN internet
+  conn.onicecandidate = (e) => {
+    if (e.candidate) sendSig(targetId, { type: 'candidate', candidate: e.candidate });
+  };
+  conn.ontrack = (e) => {
+    $('remote-video').srcObject = e.streams[0];
+    $('call-status-label').textContent = '● Terhubung';
+  };
+  conn.onconnectionstatechange = () => {
+    if (['disconnected', 'failed', 'closed'].includes(conn.connectionState)) {
+      cleanupCall(false);
+    }
+  };
+  return conn;
+}
+
+async function openLocalMedia() {
+  localStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+  $('local-video').srcObject = localStream;
+  return localStream;
+}
+
+function cleanupCall(notifyPeer = true) {
+  if (notifyPeer && callPeerId) sendSig(callPeerId, { type: 'hangup' });
+  if (pc) { pc.close(); pc = null; }
+  if (localStream) { localStream.getTracks().forEach(t => t.stop()); localStream = null; }
+  $('remote-video').srcObject = null;
+  $('local-video').srcObject = null;
+  $('video-call-overlay').classList.add('hidden');
+  $('incoming-call-modal').classList.add('hidden');
+  $('toggle-mic-btn').classList.remove('off');
+  $('toggle-cam-btn').classList.remove('off');
+  callPeerId = null;
+  pendingOffer = null;
+  pendingIce = [];
+}
+
+$('video-call-button').addEventListener('click', async () => {
+  if (convo === 'group' || callPeerId) return;
+  const peer = state.peers.find(p => p.id === convo);
+  if (!peer || !peer.online) return notice('Peer sedang offline.', 'error');
+  try {
+    callPeerId = peer.id;
+    $('call-peer-label').textContent = `♡ ${peer.name}`;
+    $('call-status-label').textContent = 'Memanggil...';
+    $('video-call-overlay').classList.remove('hidden');
+    const stream = await openLocalMedia();
+    pc = createPeerConnection(callPeerId);
+    stream.getTracks().forEach(track => pc.addTrack(track, stream));
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    await sendSig(callPeerId, { type: 'offer', sdp: pc.localDescription });
+  } catch (e) {
+    cleanupCall(false);
+    notice('Gagal menyalakan kamera/mic.', 'error');
+  }
+});
+
+$('accept-call-btn').addEventListener('click', async () => {
+  if (!pendingOffer) return;
+  const { dari_id, dari, sdp } = pendingOffer;
+  pendingOffer = null;
+  $('incoming-call-modal').classList.add('hidden');
+  try {
+    callPeerId = dari_id;
+    $('call-peer-label').textContent = `♡ ${dari}`;
+    $('call-status-label').textContent = 'Menyambungkan...';
+    $('video-call-overlay').classList.remove('hidden');
+    const stream = await openLocalMedia();
+    pc = createPeerConnection(callPeerId);
+    stream.getTracks().forEach(track => pc.addTrack(track, stream));
+    await pc.setRemoteDescription(new RTCSessionDescription(sdp));
+    for (const c of pendingIce) await pc.addIceCandidate(new RTCIceCandidate(c));
+    pendingIce = [];
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+    await sendSig(callPeerId, { type: 'answer', sdp: pc.localDescription });
+  } catch (e) {
+    cleanupCall(true);
+    notice('Gagal menerima panggilan video.', 'error');
+  }
+});
+
+$('reject-call-btn').addEventListener('click', () => {
+  if (pendingOffer) sendSig(pendingOffer.dari_id, { type: 'hangup' });
+  cleanupCall(false);
+});
+
+$('end-call-btn').addEventListener('click', () => cleanupCall(true));
+
+$('toggle-mic-btn').addEventListener('click', () => {
+  if (!localStream) return;
+  const track = localStream.getAudioTracks()[0];
+  if (track) { track.enabled = !track.enabled; $('toggle-mic-btn').classList.toggle('off', !track.enabled); }
+});
+
+$('toggle-cam-btn').addEventListener('click', () => {
+  if (!localStream) return;
+  const track = localStream.getVideoTracks()[0];
+  if (track) { track.enabled = !track.enabled; $('toggle-cam-btn').classList.toggle('off', !track.enabled); }
+});
+
+async function handleIncomingSignal(item) {
+  const { dari_id, dari, signal } = item;
+  if (!signal || !signal.type) return;
+
+  if (signal.type === 'offer') {
+    if (callPeerId || pendingOffer) {
+      sendSig(dari_id, { type: 'hangup' });
+      return;
+    }
+    pendingOffer = { dari_id, dari, sdp: signal.sdp };
+    pendingIce = [];
+    $('caller-name').textContent = `${dari} memanggil...`;
+    $('incoming-call-modal').classList.remove('hidden');
+  } else if (signal.type === 'answer' && pc && callPeerId === dari_id) {
+    await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
+    for (const c of pendingIce) await pc.addIceCandidate(new RTCIceCandidate(c));
+    pendingIce = [];
+  } else if (signal.type === 'candidate' && signal.candidate) {
+    if (pc && pc.remoteDescription && callPeerId === dari_id) {
+      await pc.addIceCandidate(new RTCIceCandidate(signal.candidate));
+    } else if ((callPeerId === dari_id) || (pendingOffer && pendingOffer.dari_id === dari_id)) {
+      pendingIce.push(signal.candidate);
+    }
+  } else if (signal.type === 'hangup') {
+    if (callPeerId === dari_id || (pendingOffer && pendingOffer.dari_id === dari_id)) {
+      cleanupCall(false);
+      notice('Panggilan video berakhir.');
+    }
+  }
+}
 
 refreshState();
 setInterval(refreshState, 1000);
