@@ -32,6 +32,7 @@ import sys
 import threading
 import time
 import uuid
+from collections import deque
 from datetime import datetime
 
 import requests
@@ -222,7 +223,7 @@ class Node:
         self.lock = threading.RLock()
         self.peers = {}          # id -> {id, name, address, online}
         self.connecting = set()  # alamat yang sedang dihubungi
-        self.signals = []        # antrean sinyal WebRTC sementara di memori
+        self.signals = deque(maxlen=256)  # panggilan grup mengirim ICE dari beberapa peer
         for p in self.store.load_peers():
             self.peers[p["id"]] = {**p, "online": False}
 
@@ -444,7 +445,6 @@ class Node:
                     raise ValueError("Payload sinyal tidak valid.")
                 with self.lock:
                     self.signals.append({"dari_id": dari_id, "dari": dari, "signal": sig_data})
-                    self.signals = self.signals[-50:]
             return {"status": "success", "message": "Sinyal diterima."}
 
         record = {"id": mid, "dari": dari, "dari_id": dari_id, "isi": isi,
