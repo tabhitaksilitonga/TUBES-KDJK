@@ -2,13 +2,13 @@
 <html lang="id">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>PeerLink — P2P Messenger</title>
+  <title>GirlsLink — P2P Messenger</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
 <body>
   <main class="app-shell">
     <aside class="sidebar">
-      <div class="brand">✦ PeerLink</div><div class="tagline">your little chat space ♡</div>
+      <div class="brand">✦ GirlsLink</div><div class="tagline">your little chat space ♡</div>
       <section class="profile-card">
         <div class="eyebrow">MY PROFILE</div>
         <div class="profile-row"><div class="profile-name" id="profile-name">♡ {{ username }}</div><button type="button" id="rename-button" class="icon-button" title="Ganti nama">✎</button></div>
@@ -27,10 +27,10 @@
     </aside>
     <section class="chat-panel">
       <header class="chat-header"><div><h1 id="chat-title">Grup ♡</h1><p id="chat-subtitle">Pesan dikirim ke semua peer</p></div><div class="header-star">✧</div></header>
-      <div id="messages" class="messages"><div class="welcome"><div class="welcome-icon">♡</div><h2>A little space to connect</h2><p>Add a peer using their IP address and port, then start a conversation.</p></div></div>
+      <div id="messages" class="messages"><div class="welcome"><div class="welcome-icon">♡</div><h2>Welcome to GirlsLink</h2><p>Add a peer using their IP address and port, then start a conversation.</p></div></div>
       <form id="message-form" class="composer">
         <input type="file" id="file-input" hidden>
-        <button type="button" id="attach-button" class="attach-button" title="Kirim file (maks 8 MB)">📎</button>
+        <button type="button" id="attach-button" class="attach-button" title="Kirim gambar atau file (maks 8 MB)">📎</button>
         <input id="message-input" placeholder="Type a message..." autocomplete="off" maxlength="2000">
         <button id="send-button" type="submit">➤</button>
       </form>
