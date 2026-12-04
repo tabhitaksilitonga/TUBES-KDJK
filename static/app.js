@@ -303,7 +303,9 @@ function createPeerConnection(targetId) {
     if (e.candidate) sendSig(targetId, { type: 'candidate', candidate: e.candidate });
   };
   conn.ontrack = (e) => {
-    $('remote-video').srcObject = e.streams[0];
+    const videoEl = $('remote-video');
+    videoEl.srcObject = (e.streams && e.streams[0]) ? e.streams[0] : new MediaStream([e.track]);
+    videoEl.play().catch(() => {});
     $('call-status-label').textContent = '● Terhubung';
   };
   conn.onconnectionstatechange = () => {
