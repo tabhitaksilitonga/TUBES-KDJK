@@ -1,5 +1,5 @@
 """
-PeerLink Web - chat Peer-to-Peer (Flask + HTTP)
+GirlsLink Web - chat Peer-to-Peer (Flask + HTTP)
 
 Setiap node = SERVER (menerima) + CLIENT (mengirim) sekaligus.
 Tidak ada server pusat: pesan dikirim langsung antar laptop lewat HTTP POST.
@@ -280,7 +280,7 @@ class Node:
             raise PeerError(f"Tidak bisa terhubung ke {address}") from exc
         pid = resp.get("id") if isinstance(resp, dict) else None
         if not isinstance(pid, str) or not ID_RE.match(pid):
-            raise PeerError("Balasan peer tidak valid (bukan node PeerLink).")
+            raise PeerError("Balasan peer tidak valid (bukan node GirlsLink).")
         if pid == self.id:
             raise PeerError("Itu alamat node kamu sendiri.")
         peer = self.upsert_peer(pid, resp.get("nama") or resp.get("name"), address)
@@ -319,8 +319,6 @@ class Node:
                 or not isinstance(port, int) or isinstance(port, bool) or not 1 <= port <= 65535:
             raise ValueError("Format hello tidak valid (butuh id dan port).")
         if pid != self.id:
-            # Alamat balik dibentuk dari IP pengirim + port server-nya,
-            # bukan dari alamat yang diklaim sendiri (bisa 127.0.0.1).
             self.upsert_peer(pid, data.get("nama") or data.get("name"),
                              f"{remote_ip}:{port}", keep_online_address=True)
             self.discover(data.get("peers"))
@@ -406,7 +404,7 @@ class Node:
         dari = clean_name(d.get("dari"))
         dari_id = d.get("dari_id")
         if not isinstance(dari_id, str) or not ID_RE.match(dari_id):
-            dari_id = "n-" + re.sub(r"[^A-Za-z0-9_\-]", "_", dari)[:40]   # peer versi sederhana
+            dari_id = "n-" + re.sub(r"[^A-Za-z0-9_\-]", "_", dari)[:40]
         ke = d.get("ke") if isinstance(d.get("ke"), str) else "group"
         via = d.get("via") if isinstance(d.get("via"), str) and ID_RE.match(d["via"]) else dari_id
         port = d.get("port") if isinstance(d.get("port"), int) and not isinstance(d.get("port"), bool) else None
@@ -432,7 +430,7 @@ class Node:
             record.update(filename=fname, filepath=path, filesize=len(raw))
 
         convo = "group" if ke == "group" else dari_id
-        if not self.store.add_message(record, convo):      # ID sama -> jangan diproses lagi
+        if not self.store.add_message(record, convo):
             return {"status": "success", "duplicate": True, "message": "Pesan duplikat diabaikan."}
 
         self.mark_online(via)
@@ -443,7 +441,7 @@ class Node:
         log(f"Pesan dari {dari} ({'grup' if ke == 'group' else 'pribadi'})"
             f"{' [file ' + record['filename'] + ']' if kind == 'file' else ''}")
 
-        if ke == "group":                                   # teruskan ke peer lain
+        if ke == "group":
             fwd = dict(d, id=mid, dari=dari, dari_id=dari_id, ke="group", via=self.id)
             targets = [p for p in self.snapshot_peers()
                        if p["online"] and p["id"] not in (dari_id, via)]
@@ -467,7 +465,7 @@ class Node:
     def rename(self, name):
         self.name = clean_name(name, self.name)
         self.store.set_meta("name", self.name)
-        for p in self.snapshot_peers():          # kabari peer
+        for p in self.snapshot_peers():
             threading.Thread(target=self._connect_bg, args=(p["address"],), daemon=True).start()
         return self.name
 
@@ -600,7 +598,7 @@ def too_large(_):
 if __name__ == "__main__":
     threading.Thread(target=node.monitor, daemon=True).start()
     print("=" * 58)
-    print(f" PeerLink aktif sebagai '{node.name}'")
+    print(f" GirlsLink aktif sebagai '{node.name}'")
     print(f" Buka UI      : http://localhost:{SERVER_PORT}")
     print(f" Alamat kamu  : {MY_IP}:{SERVER_PORT}   (kasih ke teman)")
     print("=" * 58, flush=True)
