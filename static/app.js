@@ -78,13 +78,15 @@ function renderHeader() {
     const online = state.peers.filter(p => p.online).length;
     $('chat-title').textContent = 'Grup ♡';
     $('chat-subtitle').textContent = `Pesan dikirim ke semua peer dan diteruskan · ${online} online`;
-    callBtn.classList.add('hidden');
+    callBtn.title = 'Mulai Video Call Grup';
+    callBtn.classList.toggle('hidden', online === 0);
     return;
   }
   const peer = state.peers.find(p => p.id === convo);
   if (!peer) { convo = 'group'; lastSig = ''; return renderHeader(); }
   $('chat-title').textContent = `${peer.name} ♡`;
   $('chat-subtitle').textContent = `${peer.online ? '● Connected' : '○ Offline'} · ${peer.address}`;
+  callBtn.title = `Video Call ${peer.name}`;
   callBtn.classList.toggle('hidden', !peer.online);
 }
 
@@ -290,104 +292,178 @@ $('vn-button').addEventListener('click', async () => {
   }
 });
 
-// --------------------------------------------------------- WebRTC Video Call
-let pc = null;
+// ---------------------------------------------- Group & 1-on-1 WebRTC Video Call
+let inCall = false;
+let callMode = 'group';       // 'group' atau 'private'
 let localStream = null;
-let remoteStream = null;
-let callPeerId = null;
-let pendingOffer = null;
-let pendingIce = [];
+const pcs = {};               // peerId -> RTCPeerConnection
+const remoteStreams = {};     // peerId -> MediaStream
+const pendingIce = {};        // peerId -> [candidate]
+let pendingOffers = [];       // antrean tawaran panggilan masuk [{dari_id, dari, mode, sdp}]
 
 const sendSig = (ke, signal) => post('/api/signal', { ke, signal }).catch(() => {});
 
-function createPeerConnection(targetId) {
+function updateCallStatus() {
+  const count = Object.keys(pcs).length;
+  const connected = Object.values(pcs).filter(c => c.connectionState === 'connected').length;
+  if (connected > 0) {
+    $('call-status-label').textContent = `● ${connected + 1} peserta terhubung`;
+  } else if (count > 0) {
+    $('call-status-label').textContent = 'Memanggil...';
+  } else {
+    $('call-status-label').textContent = 'Menunggu teman bergabung...';
+  }
+}
+
+function ensureRemoteTile(peerId, peerName) {
+  let tile = document.getElementById(`tile-${peerId}`);
+  if (tile) return tile.querySelector('video');
+  tile = h('div', 'video-tile');
+  tile.id = `tile-${peerId}`;
+  const video = h('video');
+  video.autoplay = true;
+  video.playsInline = true;
+  const label = h('span', 'video-label', `${peerName || 'Peer'} ♡`);
+  tile.append(video, label);
+  $('video-grid').appendChild(tile);
+  return video;
+}
+
+function removePeerCall(peerId) {
+  if (pcs[peerId]) { pcs[peerId].close(); delete pcs[peerId]; }
+  delete remoteStreams[peerId];
+  delete pendingIce[peerId];
+  const tile = document.getElementById(`tile-${peerId}`);
+  if (tile) tile.remove();
+  updateCallStatus();
+  if (inCall && callMode === 'private' && Object.keys(pcs).length === 0) {
+    cleanupCall(false);
+    notice('Panggilan video berakhir.');
+  }
+}
+
+function createPeerConnection(targetId, targetName) {
+  if (pcs[targetId]) return pcs[targetId];
   const conn = new RTCPeerConnection({ iceServers: [] });
-  remoteStream = new MediaStream();
-  $('remote-video').srcObject = remoteStream;
+  const rStream = new MediaStream();
+  remoteStreams[targetId] = rStream;
+  const videoEl = ensureRemoteTile(targetId, targetName);
+  videoEl.srcObject = rStream;
+
+  if (localStream) {
+    localStream.getTracks().forEach(track => conn.addTrack(track, localStream));
+  }
 
   conn.onicecandidate = (e) => {
     if (e.candidate) sendSig(targetId, { type: 'candidate', candidate: e.candidate });
   };
   conn.ontrack = (e) => {
     if (e.streams && e.streams[0]) {
-      $('remote-video').srcObject = e.streams[0];
+      videoEl.srcObject = e.streams[0];
     } else if (e.track) {
-      remoteStream.addTrack(e.track);
-      $('remote-video').srcObject = remoteStream;
+      rStream.addTrack(e.track);
+      videoEl.srcObject = rStream;
     }
-    $('remote-video').play().catch(() => {});
-    $('call-status-label').textContent = '● Terhubung';
+    videoEl.play().catch(() => {});
+    updateCallStatus();
   };
   conn.onconnectionstatechange = () => {
+    updateCallStatus();
     if (['disconnected', 'failed', 'closed'].includes(conn.connectionState)) {
-      cleanupCall(false);
+      removePeerCall(targetId);
     }
   };
+  pcs[targetId] = conn;
+  updateCallStatus();
   return conn;
 }
 
 async function openLocalMedia() {
+  if (localStream) return localStream;
   localStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
   $('local-video').srcObject = localStream;
   return localStream;
 }
 
-function cleanupCall(notifyPeer = true) {
-  if (notifyPeer && callPeerId) sendSig(callPeerId, { type: 'hangup' });
-  if (pc) { pc.close(); pc = null; }
+function cleanupCall(notifyPeers = true) {
+  if (notifyPeers) {
+    Object.keys(pcs).forEach(pid => sendSig(pid, { type: 'hangup' }));
+    pendingOffers.forEach(o => sendSig(o.dari_id, { type: 'hangup' }));
+  }
+  Object.keys(pcs).forEach(pid => {
+    pcs[pid].close();
+    delete pcs[pid];
+    const tile = document.getElementById(`tile-${pid}`);
+    if (tile) tile.remove();
+  });
   if (localStream) { localStream.getTracks().forEach(t => t.stop()); localStream = null; }
-  remoteStream = null;
-  $('remote-video').srcObject = null;
   $('local-video').srcObject = null;
   $('video-call-overlay').classList.add('hidden');
   $('incoming-call-modal').classList.add('hidden');
   $('toggle-mic-btn').classList.remove('off');
   $('toggle-cam-btn').classList.remove('off');
-  callPeerId = null;
-  pendingOffer = null;
-  pendingIce = [];
+  inCall = false;
+  pendingOffers = [];
 }
 
+async function dialPeer(peer, mode) {
+  const conn = createPeerConnection(peer.id, peer.name);
+  const offer = await conn.createOffer();
+  await conn.setLocalDescription(offer);
+  await sendSig(peer.id, { type: 'offer', mode, sdp: conn.localDescription });
+}
+
+// Mulai panggilan (Grup atau Pribadi sesuai tab yang dibuka)
 $('video-call-button').addEventListener('click', async () => {
-  if (convo === 'group' || callPeerId) return;
-  const peer = state.peers.find(p => p.id === convo);
-  if (!peer || !peer.online) return notice('Peer sedang offline.', 'error');
+  if (inCall) return;
+  const targets = convo === 'group'
+    ? state.peers.filter(p => p.online)
+    : state.peers.filter(p => p.id === convo && p.online);
+
+  if (!targets.length) return notice('Belum ada peer yang online.', 'error');
+
   try {
-    callPeerId = peer.id;
-    $('call-peer-label').textContent = `♡ ${peer.name}`;
-    $('call-status-label').textContent = 'Memanggil...';
+    inCall = true;
+    callMode = convo === 'group' ? 'group' : 'private';
+    $('call-peer-label').textContent = callMode === 'group' ? '♡ Video Call Grup' : `♡ ${targets[0].name}`;
     $('video-call-overlay').classList.remove('hidden');
-    const stream = await openLocalMedia();
-    pc = createPeerConnection(callPeerId);
-    stream.getTracks().forEach(track => pc.addTrack(track, stream));
-    const offer = await pc.createOffer();
-    await pc.setLocalDescription(offer);
-    await sendSig(callPeerId, { type: 'offer', sdp: pc.localDescription });
+    await openLocalMedia();
+    for (const peer of targets) {
+      await dialPeer(peer, callMode);
+    }
+    updateCallStatus();
   } catch (e) {
     cleanupCall(false);
-    notice('Gagal menyalakan kamera/mic.', 'error');
+    notice('Gagal menyalakan kamera/mic. Pastikan membuka lewat localhost:3000.', 'error');
   }
 });
 
+// Terima panggilan masuk (bisa dari 1 peer atau otomatis menyambung ke seluruh peserta grup)
 $('accept-call-btn').addEventListener('click', async () => {
-  if (!pendingOffer) return;
-  const { dari_id, dari, sdp } = pendingOffer;
-  pendingOffer = null;
+  if (!pendingOffers.length) return;
+  const offersToAccept = [...pendingOffers];
+  pendingOffers = [];
   $('incoming-call-modal').classList.add('hidden');
+
   try {
-    callPeerId = dari_id;
-    $('call-peer-label').textContent = `♡ ${dari}`;
-    $('call-status-label').textContent = 'Menyambungkan...';
+    inCall = true;
+    callMode = offersToAccept[0].mode || 'group';
+    $('call-peer-label').textContent = callMode === 'group' ? '♡ Video Call Grup' : `♡ ${offersToAccept[0].dari}`;
     $('video-call-overlay').classList.remove('hidden');
-    const stream = await openLocalMedia();
-    pc = createPeerConnection(callPeerId);
-    stream.getTracks().forEach(track => pc.addTrack(track, stream));
-    await pc.setRemoteDescription(new RTCSessionDescription(sdp));
-    for (const c of pendingIce) await pc.addIceCandidate(new RTCIceCandidate(c));
-    pendingIce = [];
-    const answer = await pc.createAnswer();
-    await pc.setLocalDescription(answer);
-    await sendSig(callPeerId, { type: 'answer', sdp: pc.localDescription });
+    await openLocalMedia();
+
+    for (const item of offersToAccept) {
+      const conn = createPeerConnection(item.dari_id, item.dari);
+      await conn.setRemoteDescription(new RTCSessionDescription(item.sdp));
+      for (const c of (pendingIce[item.dari_id] || [])) {
+        await conn.addIceCandidate(new RTCIceCandidate(c)).catch(() => {});
+      }
+      delete pendingIce[item.dari_id];
+      const answer = await conn.createAnswer();
+      await conn.setLocalDescription(answer);
+      await sendSig(item.dari_id, { type: 'answer', sdp: conn.localDescription });
+    }
+    updateCallStatus();
   } catch (e) {
     cleanupCall(true);
     notice('Gagal menerima panggilan video.', 'error');
@@ -395,8 +471,9 @@ $('accept-call-btn').addEventListener('click', async () => {
 });
 
 $('reject-call-btn').addEventListener('click', () => {
-  if (pendingOffer) sendSig(pendingOffer.dari_id, { type: 'hangup' });
-  cleanupCall(false);
+  pendingOffers.forEach(o => sendSig(o.dari_id, { type: 'hangup' }));
+  pendingOffers = [];
+  $('incoming-call-modal').classList.add('hidden');
 });
 
 $('end-call-btn').addEventListener('click', () => cleanupCall(true));
@@ -418,28 +495,60 @@ async function handleIncomingSignal(item) {
   if (!signal || !signal.type) return;
 
   if (signal.type === 'offer') {
-    if (callPeerId || pendingOffer) {
+    const mode = signal.mode || 'private';
+    // Kalau kita sudah di dalam Video Call Grup, otomatis terima peserta tambahan tanpa pop-up
+    if (inCall && callMode === 'group' && mode === 'group') {
+      const conn = createPeerConnection(dari_id, dari);
+      await conn.setRemoteDescription(new RTCSessionDescription(signal.sdp));
+      for (const c of (pendingIce[dari_id] || [])) {
+        await conn.addIceCandidate(new RTCIceCandidate(c)).catch(() => {});
+      }
+      delete pendingIce[dari_id];
+      const answer = await conn.createAnswer();
+      await conn.setLocalDescription(answer);
+      await sendSig(dari_id, { type: 'answer', sdp: conn.localDescription });
+      return;
+    }
+
+    // Tolak otomatis jika sedang sibuk panggilan pribadi lain
+    if (inCall && callMode === 'private') {
       sendSig(dari_id, { type: 'hangup' });
       return;
     }
-    pendingOffer = { dari_id, dari, sdp: signal.sdp };
-    pendingIce = [];
-    $('caller-name').textContent = `${dari} memanggil...`;
+
+    // Simpan ke daftar panggilan masuk (jika 2 teman memanggil bersamaan dalam 1 grup)
+    pendingOffers = pendingOffers.filter(o => o.dari_id !== dari_id);
+    pendingOffers.push({ dari_id, dari, mode, sdp: signal.sdp });
+    const names = pendingOffers.map(o => o.dari).join(' & ');
+    $('caller-name').textContent = `${names} memanggil...`;
+    $('caller-subtitle').textContent = mode === 'group' ? 'Panggilan Video Grup masuk ♡' : 'Panggilan Video P2P masuk ♡';
     $('incoming-call-modal').classList.remove('hidden');
-  } else if (signal.type === 'answer' && pc && callPeerId === dari_id) {
-    await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
-    for (const c of pendingIce) await pc.addIceCandidate(new RTCIceCandidate(c));
-    pendingIce = [];
-  } else if (signal.type === 'candidate' && signal.candidate) {
-    if (pc && pc.remoteDescription && callPeerId === dari_id) {
-      await pc.addIceCandidate(new RTCIceCandidate(signal.candidate));
-    } else if ((callPeerId === dari_id) || (pendingOffer && pendingOffer.dari_id === dari_id)) {
-      pendingIce.push(signal.candidate);
+
+  } else if (signal.type === 'answer' && pcs[dari_id]) {
+    const conn = pcs[dari_id];
+    await conn.setRemoteDescription(new RTCSessionDescription(signal.sdp));
+    for (const c of (pendingIce[dari_id] || [])) {
+      await conn.addIceCandidate(new RTCIceCandidate(c)).catch(() => {});
     }
+    delete pendingIce[dari_id];
+
+  } else if (signal.type === 'candidate' && signal.candidate) {
+    const conn = pcs[dari_id];
+    if (conn && conn.remoteDescription) {
+      await conn.addIceCandidate(new RTCIceCandidate(signal.candidate)).catch(() => {});
+    } else {
+      if (!pendingIce[dari_id]) pendingIce[dari_id] = [];
+      pendingIce[dari_id].push(signal.candidate);
+    }
+
   } else if (signal.type === 'hangup') {
-    if (callPeerId === dari_id || (pendingOffer && pendingOffer.dari_id === dari_id)) {
-      cleanupCall(false);
-      notice('Panggilan video berakhir.');
+    if (pcs[dari_id]) {
+      removePeerCall(dari_id);
+      notice(`${dari} keluar dari panggilan.`);
+    }
+    pendingOffers = pendingOffers.filter(o => o.dari_id !== dari_id);
+    if (!inCall && pendingOffers.length === 0) {
+      $('incoming-call-modal').classList.add('hidden');
     }
   }
 }

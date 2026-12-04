@@ -50,7 +50,7 @@
     <div class="call-modal-card">
       <div class="call-ring-icon">📹</div>
       <h3 id="caller-name">Teman memanggil...</h3>
-      <p>Panggilan Video P2P masuk ♡</p>
+      <p id="caller-subtitle">Panggilan Video P2P masuk ♡</p>
       <div class="call-modal-actions">
         <button type="button" id="accept-call-btn" class="btn-accept">Terima</button>
         <button type="button" id="reject-call-btn" class="btn-reject">Tolak</button>
@@ -58,16 +58,18 @@
     </div>
   </div>
 
-  <!-- Layar Video Call Aktif -->
+  <!-- Layar Video Call Aktif (Grup & Pribadi) -->
   <div id="video-call-overlay" class="video-overlay hidden">
     <div class="video-stage">
       <div class="video-top-bar">
-        <span id="call-peer-label">♡ Video Call</span>
+        <span id="call-peer-label">♡ Video Call Grup</span>
         <span id="call-status-label" class="call-badge">Menghubungkan...</span>
       </div>
-      <div class="video-grid">
-        <video id="remote-video" autoplay playsinline></video>
-        <video id="local-video" autoplay playsinline muted></video>
+      <div id="video-grid" class="video-grid">
+        <div class="video-tile is-local">
+          <video id="local-video" autoplay playsinline muted></video>
+          <span class="video-label">Kamu ♡</span>
+        </div>
       </div>
       <div class="video-controls">
         <button type="button" id="toggle-mic-btn" class="ctrl-btn" title="Mute / Unmute Mic">🎤</button>
