@@ -156,12 +156,14 @@ function renderMessages() {
   if (stick) area.scrollTop = area.scrollHeight;
 }
 
-function render() {
+async function render() {
   if (!state) return;
   if (state.convo === convo) { seen[convo] = state.counts[convo] || 0; saveSeen(); }
   renderHeader(); renderPeers(); renderMessages();
   if (Array.isArray(state.signals)) {
-    state.signals.forEach(handleIncomingSignal);
+    for (const sig of state.signals) {
+      await handleIncomingSignal(sig);
+    }
   }
 }
 
@@ -170,7 +172,7 @@ async function refreshState() {
   loading = true;
   try {
     state = await api(`/api/state?convo=${encodeURIComponent(convo)}`);
-    render();
+    await render();
   } catch (e) { $('node-status').textContent = '○ Node tidak merespons'; }
   finally { loading = false; }
 }
@@ -291,6 +293,7 @@ $('vn-button').addEventListener('click', async () => {
 // --------------------------------------------------------- WebRTC Video Call
 let pc = null;
 let localStream = null;
+let remoteStream = null;
 let callPeerId = null;
 let pendingOffer = null;
 let pendingIce = [];
@@ -298,14 +301,21 @@ let pendingIce = [];
 const sendSig = (ke, signal) => post('/api/signal', { ke, signal }).catch(() => {});
 
 function createPeerConnection(targetId) {
-  const conn = new RTCPeerConnection({ iceServers: [] }); // LAN/Hotspot langsung tanpa STUN internet
+  const conn = new RTCPeerConnection({ iceServers: [] });
+  remoteStream = new MediaStream();
+  $('remote-video').srcObject = remoteStream;
+
   conn.onicecandidate = (e) => {
     if (e.candidate) sendSig(targetId, { type: 'candidate', candidate: e.candidate });
   };
   conn.ontrack = (e) => {
-    const videoEl = $('remote-video');
-    videoEl.srcObject = (e.streams && e.streams[0]) ? e.streams[0] : new MediaStream([e.track]);
-    videoEl.play().catch(() => {});
+    if (e.streams && e.streams[0]) {
+      $('remote-video').srcObject = e.streams[0];
+    } else if (e.track) {
+      remoteStream.addTrack(e.track);
+      $('remote-video').srcObject = remoteStream;
+    }
+    $('remote-video').play().catch(() => {});
     $('call-status-label').textContent = '● Terhubung';
   };
   conn.onconnectionstatechange = () => {
@@ -326,6 +336,7 @@ function cleanupCall(notifyPeer = true) {
   if (notifyPeer && callPeerId) sendSig(callPeerId, { type: 'hangup' });
   if (pc) { pc.close(); pc = null; }
   if (localStream) { localStream.getTracks().forEach(t => t.stop()); localStream = null; }
+  remoteStream = null;
   $('remote-video').srcObject = null;
   $('local-video').srcObject = null;
   $('video-call-overlay').classList.add('hidden');
