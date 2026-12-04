@@ -1,4 +1,4 @@
-// PeerLink UI: hanya bicara dengan node lokal lewat /api/*.
+// GirlsLink UI: hanya bicara dengan node lokal lewat /api/*.
 // Node-lah yang meneruskan pesan ke peer lain (HTTP POST /message).
 let convo = 'group';          // 'group' atau id peer
 let state = null;
@@ -113,16 +113,20 @@ function renderMessages() {
       img.src = `/api/files/${encodeURIComponent(m.id)}`;
       img.alt = m.filename || 'gambar';
       img.loading = 'lazy';
-      img.addEventListener('click', () => window.open(img.src, '_blank'));
+      img.addEventListener('click', () => {
+        const overlay = h('div', 'lightbox');
+        const full = h('img');
+        full.src = img.src;
+        overlay.appendChild(full);
+        overlay.addEventListener('click', () => overlay.remove());
+        document.body.appendChild(overlay);
+      });
       if (stick) img.addEventListener('load', () => { area.scrollTop = area.scrollHeight; });
 
-      const caption = h('div', 'image-caption');
-      caption.appendChild(h('span', '', `${m.filename || 'gambar'} (${formatSize(m.filesize)})`));
-      const dl = h('a', 'image-download', 'Unduh');
+      const dl = h('a', 'image-download', '⬇ Unduh');
       dl.href = `/api/files/${encodeURIComponent(m.id)}?download=1`;
-      caption.appendChild(dl);
 
-      wrap.append(img, caption);
+      wrap.append(img, dl);
       bubble.appendChild(wrap);
     } else if (m.kind === 'file') {
       const link = h('a', 'file-card');
